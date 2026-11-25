@@ -15,6 +15,11 @@ from opendbc.sunnypilot.car.toyota.bsm_car_chime import BEEP_FRAMES, CONFIRM_FRA
 from opendbc.sunnypilot.car.toyota.values import ToyotaFlagsSP
 
 LKAS_HUD = 0x412
+CAR_CHIME_ON = [{"BlindSpotChime": True}, {"BlindSpotCarChime": True}]
+
+
+def chime_params(chime=True, car_chime=True, quiet=False):
+  return [{"BlindSpotChime": chime}, {"BlindSpotCarChime": car_chime}, {"QuietMode": quiet}]
 
 
 def make_chime(enabled=True):
@@ -65,36 +70,45 @@ class TestBsmCarChime(unittest.TestCase):
 
   def test_flag_from_param(self):
     car_name = "TOYOTA_RAV4_TSS2"
-    for chime_param, bsm, expected in ((True, True, True), (False, True, False), (True, False, False)):
+    for params, bsm, expected in (
+      (chime_params(), True, True),
+      (chime_params(chime=False), True, False),
+      (chime_params(car_chime=False), True, False),  # opt-in: device chime alone is not enough
+      (chime_params(quiet=True), True, False),  # Quiet Mode mutes the car beep too
+      (chime_params(), False, False),  # no BSM
+      ([{"BlindSpotChime": True}], True, False),  # BlindSpotCarChime missing: default off
+      ([], True, False),
+    ):
       fingerprint = gen_empty_fingerprint()
       if bsm:
         fingerprint[0][0x3F6] = 8
       CarInterface = interfaces[car_name]
       CP = CarInterface.get_params(car_name, fingerprint, [], False, False, False)
       CP_SP = CarInterface.get_params_sp(CP, car_name, fingerprint, [], False, False, False)
-      setup_interfaces(CarInterface, CP, CP_SP, [{"BlindSpotChime": chime_param}])
-      self.assertEqual(bool(CP_SP.flags & ToyotaFlagsSP.BSM_CAR_CHIME), expected)
+      setup_interfaces(CarInterface, CP, CP_SP, params)
+      self.assertEqual(bool(CP_SP.flags & ToyotaFlagsSP.BSM_CAR_CHIME), expected, (params, bsm))
 
   def test_flag_lexus_rx_smartdsu(self):
     # 2016-19 RX with a smartDSU: BSM comes from Enhanced BSM, so the beep follows it.
     car_name = "LEXUS_RX"
-    for enhanced_bsm, chime_param, expected in (("1", "1", True), ("0", "1", False), ("1", "0", False)):
+    for enhanced_bsm, chime_param, expected in (("1", "1", True), ("0", "1", False), ("1", "0", False)):  # params as strings
       fingerprint = gen_empty_fingerprint()
       fingerprint[0][0x2FF] = 8
       CarInterface = interfaces[car_name]
       CP = CarInterface.get_params(car_name, fingerprint, [], True, False, False)
       CP_SP = CarInterface.get_params_sp(CP, car_name, fingerprint, [], True, False, False)
-      setup_interfaces(CarInterface, CP, CP_SP, [{"ToyotaEnhancedBsm": enhanced_bsm}, {"BlindSpotChime": chime_param}])
+      setup_interfaces(CarInterface, CP, CP_SP, [{"ToyotaEnhancedBsm": enhanced_bsm}, {"BlindSpotChime": chime_param},
+                                                 {"BlindSpotCarChime": chime_param}, {"QuietMode": "0"}])
       self.assertEqual(bool(CP_SP.flags & ToyotaFlagsSP.BSM_CAR_CHIME), expected, (enhanced_bsm, chime_param))
 
-  def lkas_hud_beeps(self, chime_param, CS, CC, frames):
+  def lkas_hud_beeps(self, params, CS, CC, frames):
     car_name = "TOYOTA_RAV4_TSS2"
     fingerprint = gen_empty_fingerprint()
     fingerprint[0][0x3F6] = 8
     CarInterface = interfaces[car_name]
     CP = CarInterface.get_params(car_name, fingerprint, [], False, False, False)
     CP_SP = CarInterface.get_params_sp(CP, car_name, fingerprint, [], False, False, False)
-    setup_interfaces(CarInterface, CP, CP_SP, [{"BlindSpotChime": chime_param}])
+    setup_interfaces(CarInterface, CP, CP_SP, params)
     CI = CarInterface(CP, CP_SP)
     CI.CS.out = CS
     CI.CS.lkas_hud = {}
@@ -111,26 +125,45 @@ class TestBsmCarChime(unittest.TestCase):
 
   def test_pcm_cancel_still_beeps(self):
     # The existing PCM cancel TWO_BEEPS path is unchanged with the chime on or off.
-    for chime_param in (True, False):
+    for params in (CAR_CHIME_ON, []):
       CC = structs.CarControl()
       CC.cruiseControl.cancel = True
-      beeps = self.lkas_hud_beeps(chime_param, car_state(), CC, 30)
+      beeps = self.lkas_hud_beeps(params, car_state(), CC, 30)
       self.assertEqual([f for f, v in beeps if v], list(range(30)))
 
   def test_carcontroller_silent_when_engaged_or_off(self):
     CS = car_state(left_blinker=True, left_bs=True)
-    self.assertFalse(any(v for _, v in self.lkas_hud_beeps(False, CS, structs.CarControl(), 300)))
-    self.assertFalse(any(v for _, v in self.lkas_hud_beeps(True, CS, structs.CarControl(enabled=True), 300)))
+    for params, CC in (
+      ([], structs.CarControl()),
+      ([{"BlindSpotChime": True}], structs.CarControl()),  # default off
+      (chime_params(quiet=True), structs.CarControl()),  # Quiet Mode
+      (CAR_CHIME_ON, structs.CarControl(enabled=True)),  # engaged
+    ):
+      self.assertFalse(any(v for _, v in self.lkas_hud_beeps(params, CS, CC, 300)), params)
 
   def test_carcontroller_sends_two_beeps(self):
-    beeps = self.lkas_hud_beeps(True, car_state(left_blinker=True, left_bs=True), structs.CarControl(), COOLDOWN_FRAMES + 50)
+    beeps = self.lkas_hud_beeps(CAR_CHIME_ON, car_state(left_blinker=True, left_bs=True), structs.CarControl(), COOLDOWN_FRAMES + 50)
     beep_frames = [f for f, v in beeps if v]
     # Two beeps in 5.5 s: one after the confirm delay, the next a full cooldown later.
     first = CONFIRM_FRAMES - 1
     expected = list(range(first, first + BEEP_FRAMES)) + list(range(first + COOLDOWN_FRAMES, first + COOLDOWN_FRAMES + BEEP_FRAMES))
     self.assertEqual(beep_frames, expected)
+    # Falling edge: LKAS_HUD goes out on the very next frame with TWO_BEEPS cleared, not at the next 1/5 s send.
+    sent = dict(beeps)
+    for end in (first + BEEP_FRAMES, first + COOLDOWN_FRAMES + BEEP_FRAMES):
+      self.assertIn(end, sent)
+      self.assertEqual(sent[end], 0)
     # Periodic LKAS_HUD keeps going with TWO_BEEPS cleared afterwards.
     self.assertTrue(any(f > beep_frames[-1] and not v for f, v in beeps))
+
+  def test_ended_is_one_frame_after_the_pulse(self):
+    chime = make_chime()
+    CS, CC = car_state(left_blinker=True, left_bs=True), structs.CarControl()
+    ended = []
+    for _ in range(COOLDOWN_FRAMES):
+      chime.update(CS, CC)
+      ended.append(chime.ended)
+    self.assertEqual([i for i, e in enumerate(ended) if e], [CONFIRM_FRAMES - 1 + BEEP_FRAMES])
 
 
 if __name__ == "__main__":

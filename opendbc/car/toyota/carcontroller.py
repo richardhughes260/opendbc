@@ -314,9 +314,9 @@ class CarController(CarControllerBase, GasInterceptorCarController):
          (not (fcw_alert or steer_alert) and self.alert_active):
         send_ui = True
         self.alert_active = not self.alert_active
-      elif pcm_cancel_cmd or bsm_beep:
+      elif pcm_cancel_cmd or bsm_beep or self.bsm_car_chime.ended:
         # forcing the pcm to disengage causes a bad fault sound so play a good sound instead
-        # (also used for the blind-spot chime)
+        # (also used for the blind-spot chime, plus one send to clear TWO_BEEPS when it ends)
         send_ui = True
 
       if self.frame % 20 == 0 or send_ui:

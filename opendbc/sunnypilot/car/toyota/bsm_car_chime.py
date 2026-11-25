@@ -29,9 +29,19 @@ class BsmCarChime:
     self._condition_frames = 0
     self._next_allowed = 0
     self._beep_until = 0
+    self._last_beep = False
+    # True for the one frame the beep goes from on to off, so LKAS_HUD is sent right away with
+    # TWO_BEEPS cleared instead of staying latched until the next periodic send.
+    self.ended = False
 
   def update(self, CS: structs.CarState, CC: structs.CarControl) -> bool:
     """Call once per control frame. Returns True while TWO_BEEPS should be set."""
+    beep = self._update(CS, CC)
+    self.ended = self._last_beep and not beep
+    self._last_beep = beep
+    return beep
+
+  def _update(self, CS: structs.CarState, CC: structs.CarControl) -> bool:
     frame = self.frame
     self.frame += 1
     if not self.enabled:
