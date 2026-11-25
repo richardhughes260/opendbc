@@ -16,6 +16,7 @@ class ToyotaFlagsSP(IntFlag):
   STOP_AND_GO_HACK = 16
   TSS2_SMOOTH = 32
   ENHANCED_BSM = 64
+  BSM_CAR_CHIME = 128
 
 
 # kiBP, kiV for the PCM accel PID with TSS2_SMOOTH
