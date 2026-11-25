@@ -188,6 +188,7 @@ def _initialize_toyota(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params
     toyota_stop_and_go_hack = int(params_dict.get("ToyotaStopAndGoHack", 0)) == 1
     toyota_enhanced_bsm = int(params_dict.get("ToyotaEnhancedBsm", 0)) == 1
     toyota_tss2_smooth = int(params_dict.get("ToyotaTSS2Smooth", 0)) == 1
+    blind_spot_chime = int(params_dict.get("BlindSpotChime", 0)) == 1
 
     if toyota_stock_long:
       CP_SP.flags |= ToyotaFlagsSP.STOCK_LONGITUDINAL.value
@@ -204,3 +205,8 @@ def _initialize_toyota(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params
 
     if toyota_tss2_smooth and CP.flags & ToyotaFlags.TSS2 and CP.openpilotLongitudinalControl:
       CP_SP.flags |= ToyotaFlagsSP.TSS2_SMOOTH.value
+
+    # Also play the blind-spot chime on the car's own buzzer (LKAS_HUD TWO_BEEPS).
+    # Needs BSM data (stock or enhanced); LKAS_HUD is already in the Toyota TX allowlist on bus 0.
+    if blind_spot_chime and has_bsm(CP, CP_SP):
+      CP_SP.flags |= ToyotaFlagsSP.BSM_CAR_CHIME.value
