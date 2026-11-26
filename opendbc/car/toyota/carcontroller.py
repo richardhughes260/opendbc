@@ -301,7 +301,7 @@ class CarController(CarControllerBase, GasInterceptorCarController):
 
     can_sends.extend(GasInterceptorCarController.create_gas_command(self, CC, CS, actuators, self.packer, self.frame))
 
-    # blind-spot chime on the car's own buzzer, only while disengaged
+    # blind-spot chime on the car's own buzzer, engaged or not
     bsm_beep = self.bsm_car_chime.update(CS.out, CC)
 
     # *** hud ui ***
