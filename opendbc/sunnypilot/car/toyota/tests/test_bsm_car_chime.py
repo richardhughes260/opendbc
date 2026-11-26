@@ -57,13 +57,19 @@ class TestBsmCarChime(unittest.TestCase):
     run(chime, off, CC, 50)
     self.assertFalse(any(run(chime, on, CC, COOLDOWN_FRAMES - 50 - CONFIRM_FRAMES - 1)))
 
+  def test_beeps_engaged_too(self):
+    # Engaged, MADS steering only, and disengaged all give the same single beep.
+    CS = car_state(left_blinker=True, left_bs=True)
+    for CC in (structs.CarControl(enabled=True, latActive=True), structs.CarControl(latActive=True), structs.CarControl()):
+      out = run(make_chime(), CS, CC, COOLDOWN_FRAMES)
+      self.assertEqual(sum(out), BEEP_FRAMES, CC)
+      self.assertEqual(out.index(True), CONFIRM_FRAMES - 1)
+
   def test_silent_cases(self):
     for CS, CC in (
       (car_state(left_blinker=True, right_bs=True), structs.CarControl()),  # other side
       (car_state(left_blinker=True, right_blinker=True, left_bs=True, right_bs=True), structs.CarControl()),  # hazards
       (car_state(left_bs=True), structs.CarControl()),  # no blinker
-      (car_state(left_blinker=True, left_bs=True), structs.CarControl(enabled=True)),  # engaged
-      (car_state(left_blinker=True, left_bs=True), structs.CarControl(latActive=True)),  # MADS steering
     ):
       self.assertFalse(any(run(make_chime(), CS, CC, 300)), (CS, CC))
     self.assertFalse(any(run(make_chime(False), car_state(left_blinker=True, left_bs=True), structs.CarControl(), 300)))
@@ -101,7 +107,7 @@ class TestBsmCarChime(unittest.TestCase):
                                                  {"BlindSpotCarChime": chime_param}, {"QuietMode": "0"}])
       self.assertEqual(bool(CP_SP.flags & ToyotaFlagsSP.BSM_CAR_CHIME), expected, (enhanced_bsm, chime_param))
 
-  def lkas_hud_beeps(self, params, CS, CC, frames):
+  def lkas_hud_beeps(self, params, CS, CC, frames, count_addr=None):
     car_name = "TOYOTA_RAV4_TSS2"
     fingerprint = gen_empty_fingerprint()
     fingerprint[0][0x3F6] = 8
@@ -114,8 +120,10 @@ class TestBsmCarChime(unittest.TestCase):
     CI.CS.lkas_hud = {}
     parser = CANParser(DBC[car_name][Bus.pt], [("LKAS_HUD", 0)], 0)
     beeps = []
+    self.other_frames = 0
     for frame in range(frames):
       _, sends = CI.apply(CC.as_reader(), structs.CarControlSP(), frame * 10_000_000)
+      self.other_frames += any(addr == count_addr for addr, _, _ in sends)
       for addr, dat, bus in sends:
         if addr == LKAS_HUD:
           self.assertEqual(bus, 0)
@@ -137,9 +145,18 @@ class TestBsmCarChime(unittest.TestCase):
       ([], structs.CarControl()),
       ([{"BlindSpotChime": True}], structs.CarControl()),  # default off
       (chime_params(quiet=True), structs.CarControl()),  # Quiet Mode
-      (CAR_CHIME_ON, structs.CarControl(enabled=True)),  # engaged
     ):
       self.assertFalse(any(v for _, v in self.lkas_hud_beeps(params, CS, CC, 300)), params)
+
+  def test_carcontroller_beeps_engaged(self):
+    # Engaged and steering: one beep on LKAS_HUD, steering command still sent every frame.
+    CC = structs.CarControl(enabled=True, latActive=True)
+    beeps = self.lkas_hud_beeps(CAR_CHIME_ON, car_state(left_blinker=True, left_bs=True), CC, COOLDOWN_FRAMES,
+                                count_addr=0x2E4)
+    first = CONFIRM_FRAMES - 1
+    self.assertEqual([f for f, v in beeps if v], list(range(first, first + BEEP_FRAMES)))
+    self.assertEqual(dict(beeps)[first + BEEP_FRAMES], 0)  # falling edge clears right away
+    self.assertEqual(self.other_frames, COOLDOWN_FRAMES)  # STEERING_LKA every frame
 
   def test_carcontroller_sends_two_beeps(self):
     beeps = self.lkas_hud_beeps(CAR_CHIME_ON, car_state(left_blinker=True, left_bs=True), structs.CarControl(), COOLDOWN_FRAMES + 50)

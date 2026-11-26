@@ -19,8 +19,9 @@ BEEP_FRAMES = round(0.1 / DT_CTRL)
 class BsmCarChime:
   """Plays the car's own double beep (LKAS_HUD TWO_BEEPS) for the blind-spot chime.
 
-  Only while openpilot is disengaged and not steering, so it never overlaps
-  steering alerts. One beep per event, rate limited by COOLDOWN_FRAMES.
+  Engaged or not, like the device chime. TWO_BEEPS is its own LKAS_HUD bit, so it is OR'd
+  with the PCM cancel beep and leaves LDA_ALERT and the steering messages alone.
+  One beep per event, rate limited by COOLDOWN_FRAMES.
   """
 
   def __init__(self, CP_SP: structs.CarParamsSP):
@@ -49,9 +50,8 @@ class BsmCarChime:
 
     hazard = CS.leftBlinker and CS.rightBlinker
     occupied = (not hazard) and ((CS.leftBlinker and CS.leftBlindspot) or (CS.rightBlinker and CS.rightBlindspot))
-    disengaged = not CC.enabled and not CC.latActive
 
-    if not (occupied and disengaged):
+    if not occupied:
       self._condition_frames = 0
     else:
       self._condition_frames += 1
