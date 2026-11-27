@@ -14,6 +14,7 @@ from opendbc.car.toyota.values import CAR, STATIC_DSU_MSGS, NO_STOP_TIMER_CAR, T
                                         UNSUPPORTED_DSU_CAR
 from opendbc.can import CANPacker
 
+from opendbc.sunnypilot.car.toyota.bsm_car_chime import BsmCarChime
 from opendbc.sunnypilot.car.toyota.secoc_long import SecOCLongCarController
 
 Ecu = structs.CarParams.Ecu
@@ -57,6 +58,7 @@ class CarController(CarControllerBase, SecOCLongCarController):
     self.last_torque = 0
     self.last_angle = 0
     self.alert_active = False
+    self.bsm_car_chime = BsmCarChime(CP_SP)
     self.last_standstill = False
     self.standstill_req = False
     self.permit_braking = True
@@ -255,6 +257,9 @@ class CarController(CarControllerBase, SecOCLongCarController):
           can_sends.append(toyotacan.create_accel_command(self.packer, 0, pcm_cancel_cmd, True, False, lead, CS.acc_type, False, self.distance_button,
                                                           self.SECOC_LONG))
 
+    # blind-spot chime on the car's own buzzer, engaged or not
+    bsm_beep = self.bsm_car_chime.update(CS.out, CC)
+
     # *** hud ui ***
     if self.CP.carFingerprint != CAR.TOYOTA_PRIUS_V:
       # ui mesg is at 1Hz but we send asap if:
@@ -265,12 +270,13 @@ class CarController(CarControllerBase, SecOCLongCarController):
          (not (fcw_alert or steer_alert) and self.alert_active):
         send_ui = True
         self.alert_active = not self.alert_active
-      elif pcm_cancel_cmd:
+      elif pcm_cancel_cmd or bsm_beep or self.bsm_car_chime.ended:
         # forcing the pcm to disengage causes a bad fault sound so play a good sound instead
+        # (also used for the blind-spot chime, plus one send to clear TWO_BEEPS when it ends)
         send_ui = True
 
       if self.frame % 20 == 0 or send_ui:
-        can_sends.append(toyotacan.create_ui_command(self.packer, steer_alert, pcm_cancel_cmd, hud_control.leftLaneVisible,
+        can_sends.append(toyotacan.create_ui_command(self.packer, steer_alert, pcm_cancel_cmd or bsm_beep, hud_control.leftLaneVisible,
                                                      hud_control.rightLaneVisible, hud_control.leftLaneDepart,
                                                      hud_control.rightLaneDepart, CC.latActive, CS.lkas_hud))
 
