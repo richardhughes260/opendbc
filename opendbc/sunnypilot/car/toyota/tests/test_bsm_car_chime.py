@@ -11,7 +11,8 @@ from opendbc.car.car_helpers import interfaces
 from opendbc.car.toyota.values import DBC
 from opendbc.can import CANParser
 from opendbc.sunnypilot.car.interfaces import setup_interfaces
-from opendbc.sunnypilot.car.toyota.bsm_car_chime import BEEP_FRAMES, CONFIRM_FRAMES, COOLDOWN_FRAMES, BsmCarChime
+from opendbc.sunnypilot.car.toyota.bsm_car_chime import BEEP_COUNT, BEEP_EVENT_FRAMES, BEEP_FRAMES, BEEP_PERIOD_FRAMES, \
+  CONFIRM_FRAMES, COOLDOWN_FRAMES, BsmCarChime
 from opendbc.sunnypilot.car.toyota.values import ToyotaFlagsSP
 
 LKAS_HUD = 0x412
@@ -33,36 +34,50 @@ def car_state(left_blinker=False, right_blinker=False, left_bs=False, right_bs=F
   return structs.CarState(leftBlinker=left_blinker, rightBlinker=right_blinker, leftBlindspot=left_bs, rightBlindspot=right_bs)
 
 
+def event_frames(start, limit=None):
+  # Frames that carry TWO_BEEPS for one event starting at `start`: BEEP_COUNT pulses, BEEP_PERIOD_FRAMES apart.
+  frames = [start + i * BEEP_PERIOD_FRAMES + j for i in range(BEEP_COUNT) for j in range(BEEP_FRAMES)]
+  return [f for f in frames if limit is None or f < limit]
+
+
+def pulse_ends(start, limit=None):
+  ends = [start + i * BEEP_PERIOD_FRAMES + BEEP_FRAMES for i in range(BEEP_COUNT)]
+  return [f for f in ends if limit is None or f < limit]
+
+
 def run(chime, CS, CC, frames):
   return [chime.update(CS, CC) for _ in range(frames)]
 
 
 class TestBsmCarChime(unittest.TestCase):
-  def test_one_beep_per_event_and_cooldown(self):
+  def test_triple_beep_per_event_and_cooldown(self):
+    self.assertEqual(BEEP_COUNT, 3)
+    self.assertLess(BEEP_EVENT_FRAMES, COOLDOWN_FRAMES)
     chime = make_chime()
     CS, CC = car_state(left_blinker=True, left_bs=True), structs.CarControl()
-    out = run(chime, CS, CC, COOLDOWN_FRAMES * 2 + 50)
-    # Confirm delay, then a short pulse, then nothing until the cooldown ends.
+    frames = COOLDOWN_FRAMES * 2 + 50
+    out = run(chime, CS, CC, frames)
+    # Confirm delay, then BEEP_COUNT short pulses, then nothing until the cooldown ends.
     first = out.index(True)
     self.assertEqual(first, CONFIRM_FRAMES - 1)
-    self.assertEqual(out[first:first + BEEP_FRAMES], [True] * BEEP_FRAMES)
-    self.assertFalse(any(out[first + BEEP_FRAMES:first + COOLDOWN_FRAMES]))
-    self.assertTrue(out[first + COOLDOWN_FRAMES])
-    self.assertEqual(sum(out), 3 * BEEP_FRAMES)  # at most one beep per 5 s
+    expected = event_frames(first) + event_frames(first + COOLDOWN_FRAMES) + event_frames(first + 2 * COOLDOWN_FRAMES, frames)
+    self.assertEqual([i for i, v in enumerate(out) if v], expected)  # at most one set of beeps per 5 s
 
   def test_cooldown_survives_condition_dropping(self):
     chime = make_chime()
     on, off, CC = car_state(right_blinker=True, right_bs=True), car_state(), structs.CarControl()
     self.assertTrue(any(run(chime, on, CC, CONFIRM_FRAMES)))
-    run(chime, off, CC, 50)
-    self.assertFalse(any(run(chime, on, CC, COOLDOWN_FRAMES - 50 - CONFIRM_FRAMES - 1)))
+    # A started event plays all BEEP_COUNT pulses even if the condition drops right away.
+    off_out = run(chime, off, CC, BEEP_EVENT_FRAMES)
+    self.assertEqual(sum(off_out), BEEP_COUNT * BEEP_FRAMES - 1)  # first pulse frame was already in the on run
+    self.assertFalse(any(run(chime, on, CC, COOLDOWN_FRAMES - BEEP_EVENT_FRAMES - CONFIRM_FRAMES - 1)))
 
   def test_beeps_engaged_too(self):
-    # Engaged, MADS steering only, and disengaged all give the same single beep.
+    # Engaged, MADS steering only, and disengaged all give the same triple beep.
     CS = car_state(left_blinker=True, left_bs=True)
     for CC in (structs.CarControl(enabled=True, latActive=True), structs.CarControl(latActive=True), structs.CarControl()):
       out = run(make_chime(), CS, CC, COOLDOWN_FRAMES)
-      self.assertEqual(sum(out), BEEP_FRAMES, CC)
+      self.assertEqual(sum(out), BEEP_COUNT * BEEP_FRAMES, CC)
       self.assertEqual(out.index(True), CONFIRM_FRAMES - 1)
 
   def test_silent_cases(self):
@@ -149,38 +164,40 @@ class TestBsmCarChime(unittest.TestCase):
       self.assertFalse(any(v for _, v in self.lkas_hud_beeps(params, CS, CC, 300)), params)
 
   def test_carcontroller_beeps_engaged(self):
-    # Engaged and steering: one beep on LKAS_HUD, steering command still sent every frame.
+    # Engaged and steering: three beeps on LKAS_HUD, steering command still sent every frame.
     CC = structs.CarControl(enabled=True, latActive=True)
     beeps = self.lkas_hud_beeps(CAR_CHIME_ON, car_state(left_blinker=True, left_bs=True), CC, COOLDOWN_FRAMES,
                                 count_addr=0x2E4)
     first = CONFIRM_FRAMES - 1
-    self.assertEqual([f for f, v in beeps if v], list(range(first, first + BEEP_FRAMES)))
-    self.assertEqual(dict(beeps)[first + BEEP_FRAMES], 0)  # falling edge clears right away
+    self.assertEqual([f for f, v in beeps if v], event_frames(first))
+    for end in pulse_ends(first):
+      self.assertEqual(dict(beeps)[end], 0)  # each falling edge clears right away
     self.assertEqual(self.other_frames, COOLDOWN_FRAMES)  # STEERING_LKA every frame
 
   def test_carcontroller_sends_two_beeps(self):
     beeps = self.lkas_hud_beeps(CAR_CHIME_ON, car_state(left_blinker=True, left_bs=True), structs.CarControl(), COOLDOWN_FRAMES + 50)
     beep_frames = [f for f, v in beeps if v]
-    # Two beeps in 5.5 s: one after the confirm delay, the next a full cooldown later.
+    # In 5.5 s: a triple beep after the confirm delay, the next event a full cooldown later.
     first = CONFIRM_FRAMES - 1
-    expected = list(range(first, first + BEEP_FRAMES)) + list(range(first + COOLDOWN_FRAMES, first + COOLDOWN_FRAMES + BEEP_FRAMES))
+    limit = COOLDOWN_FRAMES + 50
+    expected = event_frames(first) + event_frames(first + COOLDOWN_FRAMES, limit)
     self.assertEqual(beep_frames, expected)
     # Falling edge: LKAS_HUD goes out on the very next frame with TWO_BEEPS cleared, not at the next 1/5 s send.
     sent = dict(beeps)
-    for end in (first + BEEP_FRAMES, first + COOLDOWN_FRAMES + BEEP_FRAMES):
+    for end in pulse_ends(first) + pulse_ends(first + COOLDOWN_FRAMES, limit):
       self.assertIn(end, sent)
       self.assertEqual(sent[end], 0)
     # Periodic LKAS_HUD keeps going with TWO_BEEPS cleared afterwards.
     self.assertTrue(any(f > beep_frames[-1] and not v for f, v in beeps))
 
-  def test_ended_is_one_frame_after_the_pulse(self):
+  def test_ended_is_one_frame_after_each_pulse(self):
     chime = make_chime()
     CS, CC = car_state(left_blinker=True, left_bs=True), structs.CarControl()
     ended = []
     for _ in range(COOLDOWN_FRAMES):
       chime.update(CS, CC)
       ended.append(chime.ended)
-    self.assertEqual([i for i, e in enumerate(ended) if e], [CONFIRM_FRAMES - 1 + BEEP_FRAMES])
+    self.assertEqual([i for i, e in enumerate(ended) if e], pulse_ends(CONFIRM_FRAMES - 1))
 
 
 if __name__ == "__main__":
